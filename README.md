@@ -10,7 +10,7 @@ A service that takes in a telephony vendor's webhook events (calls and agents) a
 ## Run it locally
 
 ```bash
-git clone <this-repo-url> call-center && cd call-center
+git clone https://github.com/pkiitr1/call-center-dashboard.git && cd call-center-dashboard
 cp .env.example .env
 npm start
 ```
