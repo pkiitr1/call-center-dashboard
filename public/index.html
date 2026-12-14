@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call center: live</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1c2330; --muted: #667085; --line: #e4e7ec;
+    --good: #12805c; --warn: #b54708; --bad: #c4320a; --info: #1f5fbf; --idle: #98a2b3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f131a; --panel: #171c25; --ink: #e6e9ef; --muted: #98a2b3; --line: #2a3140;
+      --good: #3ccb8f; --warn: #f5a524; --bad: #ff6b4a; --info: #6aa6ff; --idle: #667085; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0 auto 0 0; }
+  select { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); max-width: 340px; }
+  .conn { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
+  .conn.live .dot { background: var(--good); }
+  .conn.down .dot { background: var(--bad); }
+  main { padding: 16px 20px; display: grid; gap: 16px; max-width: 1400px; margin: 0 auto; }
+  .alert { display: none; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); font-weight: 600; }
+  .alert.show { display: block; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile.sla.bad .v { color: var(--bad); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
+  .s-available, .o-completed { color: var(--good); }
+  .s-on_call, .o-in_progress, .o-ringing { color: var(--info); }
+  .s-break, .o-abandoned { color: var(--warn); }
+  .s-offline, .s-unknown, .o-ended_unanswered, .o-waiting { color: var(--idle); }
+  .long { color: var(--bad); font-weight: 600; }
+  .meta { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Call center: live</h1>
+  <label class="meta">Run <select id="run"></select></label>
+  <span id="conn" class="conn"><span class="dot"></span><span id="connText">connecting…</span></span>
+</header>
+<main>
+  <div id="alert" class="alert" role="alert"></div>
+  <div class="meta" id="clock"></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="grid">
+    <section><h2>Calls waiting</h2><div id="waiting"></div></section>
+    <section><h2>Agents</h2><div id="agents"></div></section>
+  </div>
+  <section><h2>Recent calls</h2><div id="recent"></div></section>
+</main>
+<script>
+(() => {
+  const SLA_ALERT_BELOW = 80;    // percent
+  const SLA_MIN_OFFERED = 5;     // don't alert on the first couple of calls
+  const LONG_WAIT_SECONDS = 20;  // matches the SLA target
+  const FOLLOW = '__follow__';
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const secs = (s) => (s === null || s === undefined ? '–' : s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, '0')}s`);
+  const table = (cols, rows, empty) =>
+    rows.length
+      ? `<table><thead><tr>${cols.map((c) => `<th class="${c.num ? 'num' : ''}">${c.h}</th>`).join('')}</tr></thead><tbody>${rows
+          .map((r) => `<tr>${cols.map((c) => `<td class="${c.num ? 'num' : ''}">${c.f(r)}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table>`
+      : `<div class="empty">${empty}</div>`;
+
+  const params = new URLSearchParams(location.search);
+  let selected = params.get('run') || FOLLOW;
+  let watching = null; // run id the open stream is subscribed to
+  let runs = [];
+  let source = null;
+
+  function setConn(state, text) {
+    $('conn').className = `conn ${state}`;
+    $('connText').textContent = text;
+  }
+
+  function renderRuns() {
+    const latest = runs[0]?.run_id;
+    const opts = [`<option value="${FOLLOW}">Follow latest${latest ? ` (${esc(latest)})` : ''}</option>`]
+      .concat(runs.map((r) => `<option value="${esc(r.run_id)}">${esc(r.run_id)} · ${r.events} events</option>`));
+    if (selected !== FOLLOW && !runs.some((r) => r.run_id === selected)) opts.push(`<option value="${esc(selected)}">${esc(selected)}</option>`);
+    $('run').innerHTML = opts.join('');
+    $('run').value = selected;
+  }
+
+  function targetRun() {
+    return selected === FOLLOW ? runs[0]?.run_id ?? null : selected;
+  }
+
+  function connect() {
+    const run = targetRun();
+    if (source && watching === run) return;
+    if (source) source.close();
+    watching = run;
+    if (!run) render(null);
+    source = new EventSource(`/api/stream${run ? `?run_id=${encodeURIComponent(run)}` : ''}`);
+    setConn('', 'connecting…');
+    source.onopen = () => setConn('live', 'live');
+    source.onerror = () => setConn('down', 'reconnecting…'); // EventSource retries; server resends full state on reconnect
+    source.addEventListener('runs', (e) => {
+      runs = JSON.parse(e.data);
+      renderRuns();
+      if (targetRun() !== watching) connect(); // a new run started and we follow the latest
+    });
+    source.addEventListener('snapshot', (e) => {
+      const snap = JSON.parse(e.data);
+      if (snap.run_id === watching) render(snap);
+    });
+  }
+
+  function render(snap) {
+    if (!snap) {
+      $('clock').textContent = 'No runs yet. Point the simulator at /webhooks/calls.';
+      $('tiles').innerHTML = $('waiting').innerHTML = $('agents').innerHTML = $('recent').innerHTML = '';
+      $('alert').classList.remove('show');
+      return;
+    }
+    const s = snap.stats;
+    const offered = s.answered + s.abandoned;
+    const slaBad = offered >= SLA_MIN_OFFERED && s.sla_percent < SLA_ALERT_BELOW;
+    $('alert').classList.toggle('show', slaBad);
+    $('alert').textContent = slaBad ? `Service level ${s.sla_percent}% is below the ${SLA_ALERT_BELOW}% target (answered within 20s).` : '';
+    $('clock').textContent = snap.now ? `Run ${snap.run_id} · vendor clock ${new Date(snap.now).toLocaleTimeString()} (waits measured against the latest event)` : `Run ${snap.run_id} · no events`;
+
+    const tiles = [
+      ['Waiting', s.waiting], ['In progress', s.in_progress], ['Total calls', s.total_calls], ['Answered', s.answered],
+      ['Abandoned', s.abandoned], ['Avg wait', `${s.avg_wait_seconds}s`], ['SLA (≤20s)', `${s.sla_percent}%`, slaBad ? 'sla bad' : 'sla'],
+      ['Agents available', s.agents.available], ['On call', s.agents.on_call], ['Break', s.agents.break], ['Offline', s.agents.offline],
+    ];
+    $('tiles').innerHTML = tiles.map(([k, v, cls = '']) => `<div class="tile ${cls}"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('');
+
+    $('waiting').innerHTML = table(
+      [
+        { h: 'Call', f: (c) => esc(c.call_id) },
+        { h: 'From', f: (c) => esc(c.from ?? '–') },
+        { h: 'Queue', f: (c) => esc(c.queue ?? '–') },
+        { h: 'State', f: (c) => `<span class="pill o-${esc(c.state)}">${c.state === 'ringing' ? `ringing ${esc(c.ringing_agent)}` : esc(c.state)}</span>` },
+        { h: 'Waited', num: true, f: (c) => `<span class="${c.waited_seconds > LONG_WAIT_SECONDS ? 'long' : ''}">${secs(c.waited_seconds)}</span>` },
+      ],
+      snap.waiting,
+      'No one is waiting.',
+    );
+
+    $('agents').innerHTML = table(
+      [
+        { h: 'Agent', f: (a) => esc(a.name ?? a.agent_id) },
+        { h: 'Status', f: (a) => `<span class="pill s-${esc(a.status)}">${a.status === 'unknown' ? 'never reported' : esc(a.status.replace('_', ' '))}</span>` },
+        { h: 'Current call', f: (a) => esc(a.current_call ?? '–') },
+        { h: 'Since', f: (a) => (a.since ? new Date(a.since).toLocaleTimeString() : '–') },
+      ],
+      snap.agents,
+      'No agents yet.',
+    );
+
+    $('recent').innerHTML = table(
+      [
+        { h: 'Call', f: (c) => esc(c.call_id) },
+        { h: 'From', f: (c) => esc(c.from ?? '–') },
+        { h: 'Outcome', f: (c) => `<span class="pill o-${esc(c.outcome)}">${esc(c.outcome.replace('_', ' '))}</span>` },
+        { h: 'Agent', f: (c) => esc(c.agent_id ?? '–') },
+        { h: 'Wait', num: true, f: (c) => secs(c.wait_seconds) },
+        { h: 'Ended', f: (c) => (c.ended_at ? new Date(c.ended_at).toLocaleTimeString() : '–') },
+      ],
+      snap.recent,
+      'No answered or ended calls yet.',
+    );
+  }
+
+  $('run').addEventListener('change', (e) => {
+    selected = e.target.value;
+    const u = new URL(location.href);
+    if (selected === FOLLOW) u.searchParams.delete('run'); else u.searchParams.set('run', selected);
+    history.replaceState(null, '', u);
+    connect();
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

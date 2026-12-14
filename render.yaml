@@ -1,0 +1,13 @@
+# Render blueprint: New > Blueprint, point it at this repository.
+# Set WEBHOOK_SECRET in the Render dashboard when prompted; it is never committed.
+services:
+  - type: web
+    name: call-center-dashboard
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: LOG_LEVEL
+        value: info
