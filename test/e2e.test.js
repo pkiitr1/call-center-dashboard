@@ -9,9 +9,10 @@ import { run } from '../simulator/sim.mjs';
 
 const SECRET = 'test-secret';
 let server, base;
+const logs = [];
 
 before(async () => {
-  server = createApp({ store: openStore(':memory:'), secret: SECRET });
+  server = createApp({ store: openStore(':memory:'), secret: SECRET, log: (level, msg, fields) => logs.push({ level, msg, ...fields }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -56,6 +57,8 @@ test('unknown event type: 2xx and ignored', async () => {
   const res = await post(valid('x5', { type: 'call.recorded' }));
   assert.ok(res.status >= 200 && res.status < 300);
   assert.equal((await stats('err-run')).total_calls, 0);
+  const kept = logs.find((l) => l.msg === 'webhook.ignored' && l.event_id === 'x5');
+  assert.equal(kept?.type, 'call.recorded');
 });
 
 test('duplicate delivery: 2xx both times, stored once', async () => {
@@ -64,6 +67,25 @@ test('duplicate delivery: 2xx both times, stored once', async () => {
   assert.equal(again.status, 200);
   assert.equal((await again.json()).status, 'duplicate');
   assert.equal((await stats('dup-run')).total_calls, 1);
+});
+
+test('400 reason names the bad value and the allowed ones', async () => {
+  const res = await post(valid('x6', { type: 'agent.status_changed', agent_id: 'a1', call_id: undefined, data: { status: 'napping', name: 'A' } }));
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'data.status "napping" is not one of: available, on_call, break, offline');
+});
+
+test('two different events for the same milestone are logged as a conflict', async () => {
+  const answered = (id, agent, at) =>
+    JSON.stringify({ event_id: id, run_id: 'conflict-run', type: 'call.answered', occurred_at: at, call_id: 'c1', agent_id: agent, data: {} });
+  await post(answered('k1', 'a1', '2026-01-15T23:50:10Z'));
+  await post(answered('k1', 'a1', '2026-01-15T23:50:10Z')); // plain duplicate: not a conflict
+  assert.equal(logs.filter((l) => l.msg === 'event.conflict').length, 0);
+  await post(answered('k2', 'a2', '2026-01-15T23:50:12Z'));
+  const conflict = logs.find((l) => l.msg === 'event.conflict');
+  assert.equal(conflict?.event_id, 'k2');
+  assert.equal(conflict.conflicts_with[0].event_id, 'k1');
+  assert.equal((await stats('conflict-run')).answered, 1);
 });
 
 test('stats without run_id is a 400; unknown run is all zeros', async () => {

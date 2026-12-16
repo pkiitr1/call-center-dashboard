@@ -26,8 +26,10 @@ It is a single Node process with no dependencies. `validate.js` checks the signa
 
 - a bad or missing signature gets `401`
 - an invalid body gets `400`
-- an unknown `type` gets `202` and is not stored
+- an unknown `type` gets `202`. Its raw body is kept in `unrecognized_events`, which never feeds stats, so it can be replayed once support is added
 - an event that is already stored gets `200 {"status":"duplicate"}`
+
+A `400` names the field, and for an enum the value received and the values allowed (`data.status "napping" is not one of: available, on_call, break, offline`). That way a vendor adding a new value can see why it was refused without reading the code.
 
 The service answers only after the insert is committed, so a `2xx` means the event is durable.
 
@@ -42,6 +44,8 @@ The state a call is in follows from which of its milestones exist:
 - ended and not answered: abandoned
 - answered and not ended: in progress
 - otherwise: ringing or waiting
+
+Both rules use vendor time, never arrival order. They differ because a call milestone happens once, while an agent's status changes over time and the contract defines the current one as the latest. When two different events claim the same milestone and disagree (for example two `call.answered` events with different agents), the earliest still wins, but ingest logs an `event.conflict` warning naming both event ids. A conflict is never resolved silently, and every raw event is kept for audit. `call.ringing` is left out of this check, because a call can ring several agents.
 
 So a `call.ringing` that arrives after `call.ended` cannot reopen a call. Neither can `call.answered` arriving before `call.queued`. A call whose `call.queued` never arrived still counts, but has no wait time.
 

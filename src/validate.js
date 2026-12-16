@@ -11,14 +11,15 @@ const REQUIRED = {
   'call.queued': (e) => need(e, 'call_id') ?? needData(e, 'from') ?? needData(e, 'queue'),
   'call.ringing': (e) => need(e, 'call_id') ?? need(e, 'agent_id'),
   'call.answered': (e) => need(e, 'call_id') ?? need(e, 'agent_id'),
-  'call.ended': (e) =>
-    need(e, 'call_id') ?? needData(e, 'reason') ?? (CALL_REASONS.has(e.data.reason) ? null : 'data.reason is not a known reason'),
-  'agent.status_changed': (e) =>
-    need(e, 'agent_id') ??
-    needData(e, 'status') ??
-    needData(e, 'name') ??
-    (AGENT_STATUSES.has(e.data.status) ? null : 'data.status is not a known status'),
+  'call.ended': (e) => need(e, 'call_id') ?? needData(e, 'reason') ?? oneOf(e, 'reason', CALL_REASONS),
+  'agent.status_changed': (e) => need(e, 'agent_id') ?? needData(e, 'status') ?? needData(e, 'name') ?? oneOf(e, 'status', AGENT_STATUSES),
 };
+
+// Says what was sent and what is allowed, so a vendor adding a new value can see why it was refused.
+function oneOf(e, field, allowed) {
+  const value = e.data[field];
+  return allowed.has(value) ? null : `data.${field} ${JSON.stringify(value)} is not one of: ${[...allowed].join(', ')}`;
+}
 
 function need(e, field) {
   return nonEmpty(e[field]) ? null : `${field} is required`;
@@ -59,7 +60,8 @@ export function parseEvent(rawBody) {
   }
   if (e === null || typeof e !== 'object' || Array.isArray(e)) return { ok: false, error: 'body must be a JSON object' };
   if (!nonEmpty(e.type)) return { ok: false, error: 'type is required' };
-  if (!isKnownType(e.type)) return { ok: true, ignored: `unknown event type ${e.type}` };
+  if (!isKnownType(e.type))
+    return { ok: true, ignored: `unknown event type ${e.type}`, unrecognized: { event_id: nonEmpty(e.event_id) ? e.event_id : null, run_id: nonEmpty(e.run_id) ? e.run_id : null, type: e.type } };
 
   const envelope = need(e, 'event_id') ?? need(e, 'run_id') ?? need(e, 'occurred_at');
   if (envelope) return { ok: false, error: envelope };

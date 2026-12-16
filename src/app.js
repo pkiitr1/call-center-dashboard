@@ -66,6 +66,27 @@ export function createApp({ store, secret, log = () => {} }) {
     );
   }
 
+  // A call is queued, answered and ended once. If two different events claim
+  // the same milestone and disagree, the earliest still wins (projection.js),
+  // but we say so in the logs instead of resolving it silently.
+  // call.ringing is left out: a call can legitimately ring more than one agent.
+  const MILESTONES = new Set(['call.queued', 'call.answered', 'call.ended']);
+  const differs = (a, b) => a.occurred_at !== b.occurred_at || a.agent_id !== b.agent_id || a.data?.reason !== b.data?.reason;
+
+  function warnOnConflict(event) {
+    if (!MILESTONES.has(event.type)) return;
+    const conflicts = store.otherMilestones(event).filter((o) => differs(o, event));
+    if (conflicts.length)
+      log('warn', 'event.conflict', {
+        run_id: event.run_id,
+        call_id: event.call_id,
+        type: event.type,
+        event_id: event.event_id,
+        occurred_at: new Date(event.occurred_at).toISOString(),
+        conflicts_with: conflicts.map((o) => ({ event_id: o.event_id, occurred_at: new Date(o.occurred_at).toISOString(), agent_id: o.agent_id })),
+      });
+  }
+
   async function handleWebhook(req, res) {
     const raw = await readBody(req);
     // Signature first: nothing from an unauthenticated body is parsed or stored.
@@ -79,13 +100,15 @@ export function createApp({ store, secret, log = () => {} }) {
       return sendJson(res, 400, { error: parsed.error });
     }
     if (parsed.ignored) {
-      log('info', 'webhook.ignored', { reason: parsed.ignored });
+      store.addUnrecognized(parsed.unrecognized, raw.toString('utf8'));
+      log('info', 'webhook.ignored', { reason: parsed.ignored, ...parsed.unrecognized });
       return sendJson(res, 202, { status: 'ignored', reason: parsed.ignored });
     }
     const { event } = parsed;
     const stored = store.add(event);
     log('info', 'webhook.accepted', { event_id: event.event_id, run_id: event.run_id, type: event.type, duplicate: !stored });
     if (stored) {
+      warnOnConflict(event);
       if (!knownRuns.has(event.run_id)) {
         knownRuns.add(event.run_id);
         const runs = store.listRuns();

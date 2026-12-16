@@ -25,6 +25,17 @@ export function openStore(path) {
       received_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS events_by_run ON events (run_id, occurred_at, seq);
+    CREATE INDEX IF NOT EXISTS events_by_call ON events (run_id, call_id, type);
+    -- Signed events of types we do not handle yet. Never read for stats; kept so
+    -- they can be replayed once support is added. NULL event_ids never collide.
+    CREATE TABLE IF NOT EXISTS unrecognized_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id    TEXT UNIQUE,
+      run_id      TEXT,
+      type        TEXT NOT NULL,
+      body        TEXT NOT NULL,
+      received_at INTEGER NOT NULL
+    );
   `);
 
   const insert = db.prepare(`
@@ -34,6 +45,12 @@ export function openStore(path) {
   const byRun = db.prepare(`
     SELECT type, occurred_at, call_id, agent_id, data FROM events
     WHERE run_id = ? ORDER BY occurred_at, seq`);
+  const insertUnrecognized = db.prepare(`
+    INSERT INTO unrecognized_events (event_id, run_id, type, body, received_at)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`);
+  const sameMilestone = db.prepare(`
+    SELECT event_id, occurred_at, agent_id, data FROM events
+    WHERE run_id = ? AND call_id = ? AND type = ? AND event_id <> ?`);
   const runs = db.prepare(`
     SELECT run_id, COUNT(*) AS events, MIN(received_at) AS first_received, MAX(received_at) AS last_received
     FROM events GROUP BY run_id ORDER BY last_received DESC, run_id LIMIT ?`);
@@ -43,6 +60,13 @@ export function openStore(path) {
     add(e) {
       const r = insert.run(e.event_id, e.run_id, e.type, e.occurred_at, e.call_id, e.agent_id, JSON.stringify(e.data), Date.now());
       return r.changes === 1;
+    },
+    addUnrecognized(meta, rawBody) {
+      insertUnrecognized.run(meta.event_id, meta.run_id, meta.type, rawBody, Date.now());
+    },
+    /** Other stored events for the same call and type, under a different event_id. */
+    otherMilestones(e) {
+      return sameMilestone.all(e.run_id, e.call_id, e.type, e.event_id).map((r) => ({ ...r, data: JSON.parse(r.data) }));
     },
     eventsForRun(runId) {
       return byRun.all(runId).map((r) => ({ ...r, data: JSON.parse(r.data) }));
